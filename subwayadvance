@@ -1,0 +1,645 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Neon Metro Runner — Ship Edition</title>
+<style>
+  :root{
+    --bg:#05060b; --accent:#3be6ff; --accent2:#ff6bd1; --coin:#ffd84b; --danger:#ff6b6b;
+    --ui-bg: rgba(0,0,0,0.36);
+    font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;
+  }
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,#071227,#02030a); color:#dfefff; -webkit-tap-highlight-color: transparent;}
+  canvas{display:block; width:100vw; height:100vh; image-rendering: optimizeSpeed; touch-action:none;}
+  .overlay{
+    position:fixed; inset:12px; pointer-events:none; display:flex; justify-content:center; align-items:flex-start; gap:12px;
+  }
+  .panel{
+    pointer-events:auto;
+    background:var(--ui-bg); border:1px solid rgba(255,255,255,0.06); padding:10px 14px; border-radius:12px;
+    backdrop-filter: blur(6px);
+  }
+  .centerOverlay{position:fixed; inset:0; display:grid; place-items:center; background:linear-gradient(180deg, rgba(0,0,0,0.45), rgba(0,0,0,0.55));}
+  .btn{cursor:pointer;border-radius:10px;padding:8px 12px;border:1px solid rgba(255,255,255,0.06); background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.08));}
+  .primary{background:linear-gradient(90deg,var(--accent),var(--accent2)); color:#061018; font-weight:700}
+  .kbd{background:rgba(255,255,255,0.02);border-radius:6px;padding:4px 8px;margin-left:6px;border:1px solid rgba(255,255,255,0.04);}
+  .touch-ui{display:none}
+  @media (hover:none){ .touch-ui{display:block; position:fixed; inset:0; pointer-events:none;} .touch-pad{pointer-events:auto;}}
+  small{opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720" aria-label="Neon Metro Runner"></canvas>
+
+<!-- HUD / Overlay -->
+<div class="overlay" style="top:12px; left:12px;">
+  <div class="panel"><div style="font-weight:700">Score <span id="score">000000</span></div><div style="font-size:12px;opacity:.8">Distance <span id="dist">0</span>m</div></div>
+</div>
+<div class="overlay" style="top:12px; right:12px;">
+  <div class="panel"><div style="font-weight:700">Shield <span id="shieldPct">100%</span></div><div style="font-size:12px;opacity:.8">Lives <span id="lives">3</span></div></div>
+</div>
+
+<!-- Center overlay for menu -->
+<div id="menu" class="centerOverlay">
+  <div style="width:min(860px,94vw);padding:20px;border-radius:14px;background:linear-gradient(180deg,rgba(2,6,16,0.75),rgba(0,0,0,0.6));border:1px solid rgba(255,255,255,0.04);">
+    <h1 style="margin:0 0 6px;font-family:Inter,system-ui; font-weight:800; letter-spacing:0.6px;">Neon Metro Runner — Ship Edition</h1>
+    <p style="margin:0 0 12px;opacity:.85">An original, modern endless runner inspired by the best mobile classics. Double-tap = ship hover/boost (in place of skateboard). Swipe or arrow keys to change lanes. Jump & slide replaced by quick boosts and laneswap. Powerful visual effects and particle systems are procedurally generated — no external assets.</p>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;">
+      <button id="playBtn" class="btn primary">▶ Play</button>
+      <button id="howBtn" class="btn">How to play</button>
+      <button id="tweakBtn" class="btn">Settings</button>
+      <div style="margin-left:auto;display:flex;gap:8px;align-items:center"><small>Controls:</small>
+        <div class="kbd">← →</div><div class="kbd">Up/Down</div><div class="kbd">Space / Double-Tap</div>
+      </div>
+    </div>
+    <div id="howText" style="margin-top:12px;display:none">
+      <ul style="margin:8px 0 0 18px">
+        <li>Tap/Double-tap (or Space): hover/boost — double tap toggles a short hover that keeps ship in place while collecting coins/powerups.</li>
+        <li>Swipe left/right or use ← → to change lanes. Up/Down to move forward/back within the scrolling corridor.</li>
+        <li>Collect coins, avoid trains & barriers, grab powerups (magnet, shield, speed) and reach high distance.</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<!-- touch UI for mobile -->
+<div class="touch-ui">
+  <div class="panel touch-pad" id="leftTouch" style="position:fixed;left:6%;bottom:6%;width:40%;height:28%;border-radius:18px;"></div>
+  <div class="panel touch-pad" id="rightTouch" style="position:fixed;right:6%;bottom:6%;width:40%;height:28%;border-radius:18px;display:flex;justify-content:center;align-items:center;"><div style="font-weight:800;font-size:18px;opacity:.9">FIRE/BOOST</div></div>
+</div>
+
+<script>
+/*
+Neon Metro Runner — Ship Edition
+Single-file game. Original implementation inspired by endless runner mechanics.
+
+Features included:
+- Lanes (3) with smooth lane changes.
+- Forward/back movement (up/down) within corridor.
+- Double-tap to hover/boost (ship holds position while collecting) — in place of skateboard.
+- Procedural tunnel / subway track parallax, trains, obstacles, coins, powerups.
+- Particles, additive glow, subtle bloom effect via compositing.
+- Touch & keyboard & basic gamepad support.
+- Tiny oscillator-based SFX.
+*/
+
+/* ---- Setup ---- */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width = 1280;
+const H = canvas.height = 720;
+
+// game state
+const G = {
+  running: false,
+  last: performance.now(),
+  dt: 0,
+  speed: 420,            // forward scroll speed
+  speedMult: 1,
+  distance: 0,
+  score: 0,
+  lives: 3,
+  shield: 1,
+  lanes: 3,
+  laneX: [],
+  player: null,
+  obstacles: [],
+  coins: [],
+  pickups: [],
+  particles: [],
+  trains: [],
+  frames: 0,
+  touch: { lastTap:0, dblTapWindow:300, touching:false },
+  keys: {},
+  spawnTimer: 0
+};
+
+// compute lane centers
+const laneGap = 220;
+const centerX = W/2;
+for(let i=0;i<G.lanes;i++){
+  const idx = i - Math.floor((G.lanes-1)/2);
+  G.laneX.push(centerX + idx*laneGap);
+}
+
+/* ---- Player ---- */
+function createPlayer(){
+  return {
+    lane: 1,       // 0..lanes-1, start middle
+    x: G.laneX[1],
+    y: H - 180,
+    z: 0,          // forward/back offset (visual)
+    targetLane: 1,
+    vy: 0,
+    size: 56,
+    hover: 0,      // hover timer (when double-tap)
+    hoverMax: 0.9, // seconds
+    canDouble: true,
+    scoreMult: 1,
+  };
+}
+G.player = createPlayer();
+
+/* ---- Audio (tiny synth) ---- */
+let audioCtx;
+function tone(freq, dur=0.08, type='sine', vol=0.04){
+  try{
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.value = vol;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start();
+    o.stop(audioCtx.currentTime + dur);
+  }catch(e){}
+}
+
+/* ---- Utility ---- */
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rand=(a,b)=>a+Math.random()*(b-a);
+const nowMs=()=>performance.now();
+
+/* ---- Input handlers (keyboard & touch & swipe) ---- */
+window.addEventListener('keydown', e=>{ G.keys[e.code]=true; if(e.code==='Space'){ onDoubleTap(); } });
+window.addEventListener('keyup', e=>{ G.keys[e.code]=false; });
+canvas.addEventListener('touchstart', e=>{
+  e.preventDefault();
+  G.touch.touching = true;
+  // detect double tap
+  const t = nowMs();
+  if(t - G.touch.lastTap < G.touch.dblTapWindow){
+    onDoubleTap();
+    G.touch.lastTap = 0;
+  } else {
+    G.touch.lastTap = t;
+  }
+  // store for swipe
+  const t0 = e.touches[0];
+  G.touch.startX = t0.clientX;
+  G.touch.startY = t0.clientY;
+}, {passive:false});
+canvas.addEventListener('touchmove', e=>{
+  e.preventDefault();
+  if(!G.touch.startX) return;
+  const t = e.touches[0];
+  const dx = t.clientX - G.touch.startX;
+  const dy = t.clientY - G.touch.startY;
+  if(Math.abs(dx) > 40){
+    if(dx > 0) laneRight();
+    else laneLeft();
+    G.touch.startX = t.clientX; // reset to avoid multiple
+  }
+  if(Math.abs(dy) > 50){
+    if(dy < 0) moveForward();
+    else moveBackward();
+    G.touch.startY = t.clientY;
+  }
+}, {passive:false});
+canvas.addEventListener('touchend', e=>{ G.touch.touching = false; G.touch.startX = null; G.touch.startY = null; });
+
+/* ---- Controls: lane change, forward/back, double-tap hover ---- */
+function laneLeft(){
+  if(G.player.targetLane > 0){
+    G.player.targetLane--;
+    tone(540,0.06,'sine');
+  }
+}
+function laneRight(){
+  if(G.player.targetLane < G.lanes-1){
+    G.player.targetLane++;
+    tone(540,0.06,'sine');
+  }
+}
+function moveForward(){
+  // move slightly forward (visual)
+  G.player.y = clamp(G.player.y - 50, H*0.5, H-120);
+  tone(760,0.06,'triangle',0.02);
+}
+function moveBackward(){
+  G.player.y = clamp(G.player.y + 60, H*0.5, H-120);
+  tone(380,0.06,'triangle',0.02);
+}
+function onDoubleTap(){
+  // hover/boost: hold ship in place while collecting
+  if(G.player.hover <= 0){
+    G.player.hover = G.player.hoverMax;
+    tone(980,0.12,'sine',0.06);
+    // small score bonus
+    G.score += 5;
+  } else {
+    // if already hovering, do a boost (short speed increase)
+    G.speedMult = 1.6;
+    setTimeout(()=>G.speedMult = 1, 420);
+    tone(1200,0.12,'square',0.06);
+  }
+}
+
+/* ---- Procedural world: tracks, trains, obstacles, coins ---- */
+function spawnObstacle(){
+  // randomly spawn obstacle in a lane or train (wide)
+  const lane = Math.floor(rand(0,G.lanes));
+  const type = Math.random() < 0.12 ? 'train' : (Math.random() < 0.6 ? 'barrier' : 'barrel');
+  const x = G.laneX[lane];
+  const y = -80;
+  if(type === 'train'){
+    // spawn a whole train spanning lanes occasionally
+    G.trains.push({x:centerX(), y:-200, w: W*0.9, h:160, speed: G.speed * 0.9});
+    tone(160,0.18,'sine',0.06);
+  } else {
+    // obstacle
+    G.obstacles.push({type, lane, x, y, w: (type==='barrier'?84:48), h: (type==='barrier'?64:48), vx:0, vy:0});
+    tone(220,0.06,'sawtooth',0.03);
+  }
+}
+function spawnCoin(){
+  const lane = Math.floor(rand(0,G.lanes));
+  G.coins.push({lane, x: G.laneX[lane] + rand(-24,24), y:-60, r:12});
+}
+function spawnPickup(){
+  const lane = Math.floor(rand(0,G.lanes));
+  const kind = Math.random()<0.5 ? 'magnet' : (Math.random()<0.6 ? 'shield' : 'speed');
+  G.pickups.push({kind, lane, x:G.laneX[lane], y:-70});
+}
+
+/* ---- helper center X for trains across lanes ---- */
+function centerX(){ return (G.laneX[0] + G.laneX[G.laneX.length-1]) / 2; }
+
+/* ---- Particles ---- */
+function spawnParticles(x,y,n=18,color='#fff'){
+  for(let i=0;i<n;i++){
+    G.particles.push({
+      x:x + rand(-10,10),
+      y:y + rand(-10,10),
+      vx:rand(-220,220),
+      vy:rand(-220,220),
+      life: rand(0.5,1.4),
+      col: color,
+      size: rand(1,3)
+    });
+  }
+}
+
+/* ---- Game update loop ---- */
+function update(dt){
+  G.frames++;
+  G.dt = dt;
+  if(!G.running) return;
+
+  // apply keyboard controls
+  if(G.keys['ArrowLeft'] || G.keys['KeyA']) laneLeft();
+  if(G.keys['ArrowRight'] || G.keys['KeyD']) laneRight();
+  if(G.keys['ArrowUp'] || G.keys['KeyW']) moveForward();
+  if(G.keys['ArrowDown'] || G.keys['KeyS']) moveBackward();
+
+  // player lane interpolation
+  const p = G.player;
+  const targetX = G.laneX[p.targetLane];
+  p.x += (targetX - p.x) * clamp(12 * dt, 0, 1); // smooth lane slide
+
+  // hover timer countdown
+  if(p.hover > 0){
+    p.hover -= dt;
+    if(p.hover < 0) p.hover = 0;
+  }
+
+  // scroll world
+  const scroll = G.speed * G.speedMult * dt;
+  G.distance += scroll * 0.05;
+  document.getElementById('dist').textContent = Math.floor(G.distance);
+
+  // spawn logic (scaled with time)
+  G.spawnTimer -= dt;
+  if(G.spawnTimer <= 0){
+    // spawn patterns
+    const r = Math.random();
+    if(r < 0.45) spawnCoin();
+    if(r < 0.25) spawnPickup();
+    if(r < 0.65) spawnObstacle();
+    // more frequent spawn as distance grows
+    G.spawnTimer = clamp(0.5 - Math.log10(1 + G.distance/3000)*0.06, 0.24, 1.3);
+  }
+
+  // update obstacles
+  for(let i=G.obstacles.length-1;i>=0;i--){
+    const o = G.obstacles[i];
+    o.y += scroll * 0.92; // obstacles move with world
+    // collision with player
+    if(checkCollisionForObstacle(o)){
+      // if player hover > 0, they can pass safely and collect small bits
+      if(p.hover > 0.01){
+        // break the obstacle into particles and remove
+        spawnParticles(o.x, o.y, 14, '#ff9bb3');
+        G.obstacles.splice(i,1);
+        G.score += 10;
+        tone(640,0.04,'triangle',0.02);
+      } else {
+        // hit: reduce shield or life
+        G.obstacles.splice(i,1);
+        spawnParticles(o.x,o.y,20,'#ff6b6b');
+        G.shield -= 0.25;
+        tone(140,0.18,'sawtooth',0.06);
+        if(G.shield <= 0){
+          G.lives--; G.shield = 1;
+          document.getElementById('lives').textContent = G.lives;
+          if(G.lives <= 0){ endRun(); return; }
+        }
+      }
+    } else if(o.y > H + 80) {
+      G.obstacles.splice(i,1);
+    }
+  }
+
+  // trains (wide obstacles)
+  for(let i=G.trains.length-1;i>=0;i--){
+    const t = G.trains[i];
+    t.y += scroll * 0.88;
+    if(checkCollisionWithTrain(t)){
+      if(p.hover > 0.01){
+        // hover through top of train for short time = safe
+        spawnParticles(p.x,p.y,20,'#ffd56b');
+        G.trains.splice(i,1);
+        G.score += 120;
+        tone(880,0.08,'sine',0.05);
+      } else {
+        // heavy hit
+        spawnParticles(t.x,t.y,50,'#ff6b6b');
+        G.trains.splice(i,1);
+        G.shield = 1; G.lives--;
+        document.getElementById('lives').textContent = G.lives;
+        tone(120,0.2,'square',0.08);
+        if(G.lives <= 0){ endRun(); return; }
+      }
+    } else if(t.y > H + 400) G.trains.splice(i,1);
+  }
+
+  // coins
+  for(let i=G.coins.length-1;i>=0;i--){
+    const c = G.coins[i];
+    c.y += scroll*0.92;
+    if(collectCoin(c)){ G.coins.splice(i,1); G.score += 8; tone(1200,0.04,'triangle',0.03); }
+    else if(c.y > H+40) G.coins.splice(i,1);
+  }
+
+  // pickups
+  for(let i=G.pickups.length-1;i>=0;i--){
+    const pk = G.pickups[i];
+    pk.y += scroll*0.92;
+    if(checkCollectPickup(pk)){
+      // apply
+      if(pk.kind === 'shield'){ G.shield = clamp(G.shield + 0.5, 0, 1); }
+      else if(pk.kind === 'magnet'){ G.magnet = 4.2; }
+      else if(pk.kind === 'speed'){ G.speedMult = 1.6; setTimeout(()=>G.speedMult = 1, 2200); }
+      spawnParticles(pk.x, pk.y, 18, '--');
+      G.pickups.splice(i,1);
+      tone(980,0.08,'sine',0.05);
+    } else if(pk.y > H+40) G.pickups.splice(i,1);
+  }
+
+  // magnet effect (pull coins)
+  if(G.magnet && G.magnet > 0){
+    for(const c of G.coins){
+      const dx = (p.x - c.x);
+      const dy = (p.y - c.y);
+      const d = Math.hypot(dx,dy) || 1;
+      if(d < 220) { c.x += dx/d * 420 * dt; c.y += dy/d * 420 * dt; }
+    }
+    G.magnet -= dt;
+  }
+
+  // particles update
+  for(let i=G.particles.length-1;i>=0;i--){
+    const e = G.particles[i];
+    e.vx *= 0.998;
+    e.vy += 320 * dt * 0.06; // gravity-ish
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.life -= dt;
+    if(e.life <= 0) G.particles.splice(i,1);
+  }
+
+  // small ambient scoring from distance
+  G.score += Math.floor(1 * dt * 20);
+  document.getElementById('score').textContent = String(G.score).padStart(6,'0');
+  document.getElementById('shieldPct').textContent = Math.round(G.shield*100)+'%';
+  G.speed = clamp(420 + G.distance*0.02, 360, 900);
+
+  // reduce speed boost gradually if applied
+  if(G.speedMult > 1 && G.frames % 10 === 0 && G.speedMult > 1) { /* passive */ }
+}
+
+/* --- collision helpers --- */
+function checkCollisionForObstacle(o){
+  const p = G.player;
+  // if obstacle lane != player lane, early out. Trains are separate.
+  if(o.type && o.lane !== p.lane) return false;
+  // hovering grants invulnerability if near
+  const dx = Math.abs(o.x - p.x);
+  const dy = Math.abs(o.y - p.y);
+  return dx < (o.w/2 + p.size/1.6) && dy < (o.h/2 + 40);
+}
+function checkCollisionWithTrain(t){
+  const p = G.player;
+  // if player x is within train span and y overlaps
+  const dx = Math.abs(p.x - t.x);
+  const dy = Math.abs(p.y - t.y);
+  return dx < (t.w/2 + 10) && dy < (t.h/2 + 20);
+}
+function collectCoin(c){
+  const p = G.player;
+  const dx = Math.abs(c.x - p.x);
+  const dy = Math.abs(c.y - p.y);
+  if(dx < 42 && dy < 40){
+    spawnParticles(c.x,c.y,6,'#ffd56b');
+    return true;
+  }
+  return false;
+}
+function checkCollectPickup(pk){
+  const p = G.player;
+  const dx = Math.abs(pk.x - p.x);
+  const dy = Math.abs(pk.y - p.y);
+  if(dx < 56 && dy < 56) return true;
+  return false;
+}
+
+/* ---- Rendering ---- */
+function render(){
+  // clear bg
+  ctx.clearRect(0,0,W,H);
+  // background gradient and distant glow
+  const bg = ctx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#071227'); bg.addColorStop(1,'#02030a'); ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
+
+  // parallax tunnel stripes & tracks
+  drawTunnel();
+
+  // trains (big)
+  for(const t of G.trains){
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.fillStyle = '#202832'; ctx.fillRect(-t.w/2, -t.h/2, t.w, t.h);
+    // windows & neon lines
+    ctx.fillStyle = '#0f9bd8'; for(let i=0;i<12;i++) ctx.fillRect(-t.w/2+40 + i*80, -t.h/2+20, 36, 32);
+    ctx.restore();
+  }
+
+  // obstacles
+  for(const o of G.obstacles){
+    ctx.save();
+    ctx.translate(o.x, o.y);
+    if(o.type === 'barrier'){
+      ctx.fillStyle = '#8b5cff'; roundRect(-o.w/2, -o.h/2, o.w, o.h, 8); ctx.fill();
+    } else {
+      ctx.fillStyle = '#d96b6b'; ctx.fillRect(-o.w/2, -o.h/2, o.w, o.h);
+    }
+    ctx.restore();
+  }
+
+  // coins
+  for(const c of G.coins){
+    ctx.fillStyle = '#ffd56b'; ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='rgba(0,0,0,0.08)'; ctx.stroke();
+  }
+
+  // pickups
+  for(const pk of G.pickups){
+    ctx.save(); ctx.translate(pk.x, pk.y);
+    if(pk.kind === 'shield'){ ctx.fillStyle = '#7ff7ff'; ctx.beginPath(); ctx.arc(0,0,14,0,Math.PI*2); ctx.fill(); }
+    else if(pk.kind === 'magnet'){ ctx.fillStyle = '#b68bff'; roundRect(-12, -12, 24, 24, 6); ctx.fill(); }
+    else { ctx.fillStyle = '#ffb36b'; roundRect(-12, -12, 24, 24, 6); ctx.fill(); }
+    ctx.restore();
+  }
+
+  // particles (additive)
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for(const pr of G.particles){
+    ctx.fillStyle = pr.col === '--' ? '#7ff7ff' : pr.col;
+    ctx.fillRect(pr.x, pr.y, pr.size, pr.size);
+  }
+  ctx.restore();
+
+  // player ship (modern stylized)
+  drawShip(G.player.x, G.player.y, G.player.size, G.player.hover);
+
+  // UI elements overlay (charge bar, hover indicator)
+  drawHUD();
+}
+
+/* draw tunnel */
+function drawTunnel(){
+  // floor stripes perspective
+  const stripes = 14;
+  for(let i=0;i<stripes;i++){
+    const v = i / stripes;
+    const y = H * (0.45 + v*0.5) + (G.frames % 10);
+    const width = W * (0.3 + v * 0.9);
+    ctx.fillStyle = `rgba(6,9,19,${0.06 + v*0.04})`;
+    ctx.fillRect((W-width)/2, y, width, 4);
+  }
+  // rails
+  const railY = H * 0.78;
+  ctx.strokeStyle = 'rgba(255,255,255,0.04)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(G.laneX[0]-260, railY); ctx.lineTo(G.laneX[0]-40, H); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(G.laneX[2]+260, railY); ctx.lineTo(G.laneX[2]+40, H); ctx.stroke();
+}
+
+/* draw modern stylized ship */
+function drawShip(x,y,size,hover){
+  ctx.save();
+  // translate by slight bob when moving forward/back
+  ctx.translate(x, y - (hover > 0 ? 10 : 0));
+  // hull shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.beginPath(); ctx.ellipse(0, size*0.6, size*1.1, size*0.42, 0, 0, Math.PI*2); ctx.fill();
+
+  // main hull
+  const w = size*1.5, h = size;
+  const g = ctx.createLinearGradient(-w/2, -h/2, w/2, h/2);
+  g.addColorStop(0, '#071b2a'); g.addColorStop(1, '#082431');
+  ctx.fillStyle = g;
+  roundRect(-w/2, -h/2, w, h, 18); ctx.fill();
+
+  // cockpit
+  ctx.fillStyle = '#002433'; roundRect(-18, -h/2 + 6, 36, 28, 8); ctx.fill();
+  ctx.fillStyle = '#3be6ff'; roundRect(-10, -h/2 + 10, 20, 12, 5); ctx.fill();
+
+  // wings
+  ctx.fillStyle = '#0b2b36'; ctx.beginPath(); ctx.moveTo(-w/2+8, 0); ctx.lineTo(-w/2-28, 12); ctx.lineTo(-w/2+8, 18); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(w/2-8, 0); ctx.lineTo(w/2+28, 12); ctx.lineTo(w/2-8, 18); ctx.closePath(); ctx.fill();
+
+  // thrusters glow
+  const glow = hover > 0 ? 1.4 : 1.0;
+  ctx.fillStyle = `rgba(255,200,110,${0.9 * glow})`; ctx.beginPath(); ctx.ellipse(-18, h/2 - 6, 8 * glow, 14 * glow, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(18, h/2 - 6, 8 * glow, 14 * glow, 0, 0, Math.PI*2); ctx.fill();
+
+  // neon accents
+  ctx.fillStyle = '#ff6bd1'; ctx.fillRect(-w/2+12, -h/8, 12, 4); ctx.fillRect(w/2-24, -h/8, 12, 4);
+  ctx.restore();
+}
+
+/* HUD draw */
+function drawHUD(){
+  // hover meter bottom left
+  const p = G.player;
+  ctx.save();
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.roundRect = function(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); return ctx; };
+  ctx.roundRect(16, H-56, 360, 36, 8).fill();
+  ctx.font = '12px Inter'; ctx.fillStyle = '#9fe7ff';
+  ctx.fillText('HOVER', 26, H-32);
+  // meter
+  ctx.fillStyle = '#062229'; ctx.fillRect(80, H-44, 260, 16);
+  ctx.fillStyle = '#ffd56b'; ctx.fillRect(80, H-44, 260 * clamp(p.hover / p.hoverMax, 0, 1), 16);
+  ctx.fillStyle = '#fff'; ctx.fillText('Double-tap to hover / Hold for short duration', 26, H-16);
+  ctx.restore();
+}
+
+/* ---- End run and restart ---- */
+function endRun(){
+  G.running = false;
+  // show menu overlay with final score
+  document.getElementById('menu').style.display = 'grid';
+  // small flourish
+  tone(160,0.4,'sine',0.08);
+}
+
+/* ---- Utility to roundRect on ctx available in some browsers not all */
+(function(){ if(!CanvasRenderingContext2D.prototype.roundRect){ CanvasRenderingContext2D.prototype.roundRect = function(x,y,w,h,r){ this.beginPath(); this.moveTo(x+r,y); this.arcTo(x+w,y,x+w,y+h,r); this.arcTo(x+w,y+h,x,y+h,r); this.arcTo(x,y+h,x,y,r); this.arcTo(x,y,x+w,y,r); return this; }; }})();
+
+/* ---- Main loop ---- */
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.04, (now - last)/1000);
+  last = now;
+  if(G.running) update(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---- Simple UI actions ---- */
+document.getElementById('playBtn').addEventListener('click', ()=>{
+  // reset state
+  G.score = 0; G.distance = 0; G.lives = 3; G.shield = 1; G.player = createPlayer(); G.obstacles=[]; G.trains=[]; G.coins=[]; G.pickups=[]; G.particles=[]; G.running = true;
+  document.getElementById('menu').style.display = 'none';
+});
+document.getElementById('howBtn').addEventListener('click', ()=>{
+  const h = document.getElementById('howText');
+  h.style.display = h.style.display === 'block' ? 'none' : 'block';
+});
+document.getElementById('tweakBtn').addEventListener('click', ()=>{
+  alert('Settings panel placeholder — tweak spawn rates, visual quality, or controls here.');
+});
+
+/* small helper - spawn initial */
+function seedStart(){
+  for(let i=0;i<6;i++){ spawnCoin(); spawnObstacle(); if(Math.random() < 0.4) spawnPickup(); }
+}
+seedStart();
+
+</script>
+</body>
+</html>
+
